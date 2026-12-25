@@ -1,0 +1,261 @@
+name: Windows application audio release
+'on':
+  push:
+    branches:
+    - release/windows-application-audio
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: windows-app-audio-release
+  cancel-in-progress: false
+env:
+  FLUTTER_VERSION: 3.24.5
+  LLVM_VERSION: 15.0.6
+  VCPKG_COMMIT_ID: 9e593bb18ea69cc5095e012465dcd675a822ed0d
+  VCPKG_BINARY_SOURCES: clear
+  VERSION: 1.5.5
+  UPLOAD_ARTIFACT: 'true'
+  RELEASE_TAG: v1.5.5-app-audio.1
+jobs:
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: false
+  build-RustDeskTempTopMostWindow:
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10
+  build-windows-x64:
+    name: Windows x64 application audio release
+    needs:
+    - generate-bridge
+    - build-RustDeskTempTopMostWindow
+    runs-on: ${{ matrix.job.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        job:
+        - target: x86_64-pc-windows-msvc
+          os: windows-2022
+          arch: x86_64
+          flutter-arch: x64
+          vcpkg-triplet: x64-windows-static
+          build-args: --vram
+    steps:
+    - name: Checkout source code
+      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        persist-credentials: false
+        submodules: recursive
+    - name: Restore bridge files
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: ${{ matrix.job.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
+        path: ./
+    - name: Install LLVM and Clang
+      uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0
+      with:
+        version: ${{ env.LLVM_VERSION }}
+    - name: Ensure unzip is available for Flutter
+      shell: bash
+      run: |
+        if ! command -v unzip >/dev/null; then
+          choco install unzip --yes --no-progress
+          echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+        fi
+    - name: Install flutter
+      id: flutter
+      uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225
+      with:
+        channel: stable
+        flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_WINDOWS_ARM_VERSION || env.FLUTTER_VERSION }}
+        architecture: x64
+    - name: Replace engine with rustdesk custom flutter engine
+      if: ${{ matrix.job.arch == 'x86_64' }}
+      run: |
+        flutter doctor -v
+        flutter precache --windows
+        Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+        # The `main` release is re-uploaded in place: a new engine needs its hash here.
+        if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+        Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+        mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+    - name: Patch flutter
+      if: ${{ matrix.job.arch == 'x86_64' }}
+      shell: bash
+      run: |
+        cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+        cd $(dirname $(dirname $(which flutter)))
+        if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+        fi
+    - name: Get Flutter packages (lockfile enforced)
+      working-directory: flutter
+      run: flutter pub get --enforce-lockfile
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+      with:
+        toolchain: 1.96.0
+        targets: ${{ matrix.job.target }}
+        components: rustfmt
+    - name: Set up pinned vcpkg without a binary cache
+      uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+      with:
+        vcpkgDirectory: C:\vcpkg
+        vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+        doNotCache: true
+    - name: Install vcpkg dependencies
+      env:
+        VCPKG_BINARY_SOURCES: clear
+        VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.job.vcpkg-triplet }}
+      run: |
+        if ! $VCPKG_ROOT/vcpkg \
+          install \
+          --triplet ${{ matrix.job.vcpkg-triplet }} \
+          --x-install-root="$VCPKG_ROOT/installed"; then
+          find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+            echo "$_1:"
+            echo "======"
+            cat "$_1"
+            echo "======"
+            echo ""
+          done
+          exit 1
+        fi
+        head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
+      shell: bash
+    - name: Build rustdesk
+      run: |
+        # Windows: build RustDesk
+        # --hwcodec is shared by all Windows targets; per-target extras (e.g. --vram) come from the matrix
+        python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }}
+        mv ./flutter/build/windows/${{ matrix.job.flutter-arch }}/runner/Release ./rustdesk
+
+        # Download usbmmidd_v2.zip and extract it to ./rustdesk
+        Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+        if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip: SHA-256 mismatch' }
+        Expand-Archive usbmmidd_v2.zip -DestinationPath .
+        Remove-Item -Path usbmmidd_v2\Win32 -Recurse
+        Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
+        mv -Force .\usbmmidd_v2 ./rustdesk
+
+        # Download printer driver files and extract them to ./rustdesk
+        try {
+          $suffix = ''
+          # Pin SHA-256 hashes in CI because an attacker who can replace the ZIPs
+          # could also replace the sha256sums file in the same release.
+          $checksum_driver = 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5'
+          $checksum_adapter = 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781'
+          if ('${{ matrix.job.arch }}' -eq 'aarch64') {
+              $suffix = '-arm64'
+              $checksum_driver = '40c54efcb5d8d4c3907295d6f6421fbb3950a5302b198d3e8b34b96fb8a87009'
+              $checksum_adapter = 'f22341626fadef002800e52b7c41181e15726b1d51271de1d344df6b7982b7d5'
+          }
+          $baseUrl = 'https://github.com/rustdesk/hbb_common/releases/download/driver'
+          Invoke-WebRequest -Uri "$baseUrl/rustdesk_printer_driver_v4-1.4$suffix.zip" -OutFile rustdesk_printer_driver_v4-1.4.zip
+          Invoke-WebRequest -Uri "$baseUrl/printer_driver_adapter$suffix.zip" -OutFile printer_driver_adapter.zip
+
+          $downloadsum_driver = Get-FileHash -Path rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256
+          $downloadsum_adapter = Get-FileHash -Path printer_driver_adapter.zip -Algorithm SHA256
+          if ($checksum_driver -eq $downloadsum_driver.Hash -and $checksum_adapter -eq $downloadsum_adapter.Hash) {
+              Write-Output "rustdesk_printer_driver_v4-1.4, checksums match, extract the file."
+              Expand-Archive rustdesk_printer_driver_v4-1.4.zip -DestinationPath .
+              mkdir ./rustdesk/drivers
+              Move-Item -Force ".\rustdesk_printer_driver_v4-1.4$suffix" ./rustdesk/drivers/RustDeskPrinterDriver
+              Expand-Archive printer_driver_adapter.zip -DestinationPath .
+              Move-Item -Force ".\printer_driver_adapter$suffix.dll" ./rustdesk/printer_driver_adapter.dll
+          } elseif ($checksum_driver -ne $downloadsum_driver.Hash) {
+              # `exit`, not `throw` or Write-Error: the catch below would swallow those and build without the driver.
+              Write-Output "::error::rustdesk_printer_driver_v4-1.4.zip: SHA-256 mismatch"
+              exit 1
+          } else {
+              Write-Output "::error::printer_driver_adapter.zip: SHA-256 mismatch"
+              exit 1
+          }
+        } catch {
+            Write-Host "Ingore the printer driver error."
+        }
+    - name: Test application audio in the release client
+      shell: bash
+      run: |
+        FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }} --print-features)
+        cargo test --locked --release --lib --features "$FEATURES" application_audio
+    - name: find Runner.res
+      continue-on-error: true
+      shell: bash
+      run: |
+        runner_res=$(find . -name "Runner.res");
+        if [ "$runner_res" == "" ]; then
+          echo "Runner.res: not found";
+        else
+          echo "Runner.res: $runner_res";
+          cp $runner_res ./libs/portable/Runner.res;
+          echo "list ./libs/portable/Runner.res";
+          ls -l ./libs/portable/Runner.res;
+        fi
+    - name: Download RustDeskTempTopMostWindow artifacts
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: ${{ matrix.job.arch == 'aarch64' && 'topmostwindow-artifacts-ARM64' || 'topmostwindow-artifacts-x64' }}
+        path: ./rustdesk
+    - name: Build self-extracted executable
+      shell: bash
+      if: env.UPLOAD_ARTIFACT == 'true'
+      run: |
+        sed -i '/dpiAware/d' res/manifest.xml
+        pushd ./libs/portable
+        pip3 install --only-binary=:all: --require-hashes -r ../../.github/requirements/portable-pack.txt
+        python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
+        popd
+        mkdir -p ./SignOutput
+        mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.exe
+    - name: Verify and package the Windows client
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $reportedVersion = (& ./rustdesk/rustdesk.exe --version | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $reportedVersion -ne $env:VERSION) {
+          throw "Client version check failed: $reportedVersion"
+        }
+        foreach ($required in 'rustdesk.exe', 'librustdesk.dll', 'flutter_windows.dll', 'data/flutter_assets/AssetManifest.bin') {
+          if (!(Test-Path -LiteralPath "./rustdesk/$required")) { throw "Missing runtime file: $required" }
+        }
+        New-Item -ItemType Directory -Force release | Out-Null
+        Copy-Item ./SignOutput/rustdesk-1.5.5-x86_64.exe ./release/rustdesk-1.5.5-app-audio.1-windows-x64.exe
+        Copy-Item ./docs/windows-application-audio.md ./rustdesk/APPLICATION-AUDIO.md
+        Compress-Archive -Path ./rustdesk/* -DestinationPath ./release/rustdesk-1.5.5-app-audio.1-windows-x64.zip
+        Get-ChildItem ./release -File | ForEach-Object {
+          if ($_.Length -eq 0) { throw "Empty release asset: $($_.Name)" }
+          "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+        } | Set-Content ./release/SHA256SUMS.txt -Encoding ascii
+        Get-Content ./release/SHA256SUMS.txt
+    - name: Keep build packages
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: windows-x64-app-audio-release
+        path: release/*
+        if-no-files-found: error
+    - name: Create draft GitHub release
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: "$ErrorActionPreference = 'Stop'\n@\"\nWindows x64 fork of RustDesk 1.5.5 with application-specific desktop audio\
+        \ sharing.\n\nOn the computer being shared, open Settings > General > Audio input device and select Application: <process>.\
+        \ The selected process and its children are shared. Windows build 20348 or newer is required. Restarted applications\
+        \ must be selected again.\n\nAssets:\n- EXE: self-extracting portable client.\n- ZIP: unpack and run rustdesk.exe;\
+        \ keep its DLLs and data folder together.\n- SHA256SUMS.txt: SHA-256 checksums.\n\nThis is an unsigned community fork\
+        \ build, not an official RustDesk release. The relay/server protocol is unchanged.\n\nBuilt from commit $env:GITHUB_SHA\
+        \ using the Windows x64 release workflow. The application-audio regression tests and executable version check must\
+        \ pass before this draft is created. Full interactive audio isolation remains a manual check.\n\"@ | Set-Content release-notes.md\
+        \ -Encoding utf8\n$assets = @(Get-ChildItem ./release -File | ForEach-Object { $_.FullName })\ngh release create $env:RELEASE_TAG\
+        \ --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'RustDesk 1.5.5 \u2014 Windows application audio'\
+        \ --draft --prerelease --notes-file release-notes.md @assets\nif ($LASTEXITCODE -ne 0) { throw 'Draft release creation\
+        \ failed' }\n"
+    timeout-minutes: 180
+    permissions:
+      contents: write
