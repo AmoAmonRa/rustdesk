@@ -55,6 +55,9 @@ class AudioInput extends StatelessWidget {
   static Future<Map<String, Object>> getDevicesInfo(
       bool isCm, bool isVoiceCall) async {
     List<String> devices = (await bind.mainGetSoundInputs()).toList();
+    if (isWindows && isVoiceCall) {
+      devices.removeWhere((device) => device.startsWith('Application: '));
+    }
     if (bind.mainAudioSupportLoopback()) {
       devices.insert(0, translate(_kSystemSound));
     }

@@ -224,6 +224,8 @@ mod cpal_impl {
 
     struct ActiveCaptureStream {
         stream: Option<Box<dyn StreamTrait>>,
+        #[cfg(target_os = "windows")]
+        application_stream: Option<crate::platform::windows::application_audio::Capture>,
         format: Arc<Message>,
         _encoder_worker: audio_capture_queue::CaptureEncoderWorker,
         errors: CaptureErrorHandler,
@@ -231,6 +233,8 @@ mod cpal_impl {
 
     impl Drop for ActiveCaptureStream {
         fn drop(&mut self) {
+            #[cfg(target_os = "windows")]
+            self.application_stream.take();
             self.stream.take();
         }
     }
@@ -473,6 +477,12 @@ mod cpal_impl {
 
     fn play(sp: &GenericService) -> ResultType<ActiveCaptureStream> {
         use cpal::SampleFormat::*;
+        #[cfg(target_os = "windows")]
+        if get_voice_call_input_device().is_none()
+            && super::get_audio_input().starts_with(crate::platform::windows::application_audio::PREFIX)
+        {
+            return play_application(sp);
+        }
         let (device, config) = get_device()?;
         let sp = sp.clone();
         // Sample rate must be one of 8000, 12000, 16000, 24000, or 48000.
@@ -521,7 +531,37 @@ mod cpal_impl {
         log::info!("Audio capture start call succeeded");
         Ok(ActiveCaptureStream {
             stream: Some(Box::new(stream)),
+            #[cfg(target_os = "windows")]
+            application_stream: None,
             format: Arc::new(create_format_msg(sample_rate, ch as _)),
+            _encoder_worker: encoder_worker,
+            errors,
+        })
+    }
+
+    #[cfg(target_os = "windows")]
+    fn play_application(sp: &GenericService) -> ResultType<ActiveCaptureStream> {
+        let source = super::get_audio_input();
+        let config = audio_capture_queue::CaptureEncoderConfig {
+            sample_rate: 48000,
+            encode_channel: Stereo,
+            max_packet_samples: 960,
+        };
+        let (mut sender, encoder_worker) =
+            audio_capture_queue::start_capture_encoder(config, sp.clone())?;
+        let errors = CaptureErrorHandler::default();
+        let capture_errors = errors.clone();
+        let stream = crate::platform::windows::application_audio::Capture::start(
+            &source,
+            move |pcm| sender.submit(pcm),
+            move |error| capture_errors.handle(cpal::StreamError::StreamInterrupted {
+                err: cpal::BackendSpecificError { description: error },
+            }),
+        )?;
+        Ok(ActiveCaptureStream {
+            stream: None,
+            application_stream: Some(stream),
+            format: Arc::new(create_format_msg(48000, 2)),
             _encoder_worker: encoder_worker,
             errors,
         })

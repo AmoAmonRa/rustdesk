@@ -384,6 +384,11 @@ pub fn get_sound_inputs() -> Vec<String> {
     {
         fn get_sound_inputs_() -> Vec<String> {
             let mut out = Vec::new();
+            #[cfg(target_os = "windows")]
+            match crate::platform::windows::application_audio::sources() {
+                Ok(sources) => out.extend(sources),
+                Err(error) => log::warn!("Failed to list application audio sources: {error:#}"),
+            }
             use cpal::traits::{DeviceTrait, HostTrait};
             // Do not use `cpal::host_from_id(cpal::HostId::ScreenCaptureKit)` for feature = "screencapturekit"
             // Because we explicitly handle the "System Sound" device.
