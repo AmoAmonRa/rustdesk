@@ -3,6 +3,7 @@ use hbb_common::{
     ResultType,
 };
 use std::{
+    collections::HashSet,
     mem::{size_of, ManuallyDrop},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -18,11 +19,11 @@ use windows::{
         Media::Audio::*,
         System::{
             Com::{
-                CoInitializeEx, CoUninitialize,
+                CoCreateInstance, CoInitializeEx, CoUninitialize,
                 StructuredStorage::{
                     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
                 },
-                BLOB, COINIT_MULTITHREADED,
+                BLOB, CLSCTX_ALL, COINIT_MULTITHREADED,
             },
             Diagnostics::ToolHelp::*,
             RemoteDesktop::ProcessIdToSessionId,
@@ -69,6 +70,9 @@ pub fn sources() -> ResultType<Vec<String>> {
         return Ok(Vec::new());
     }
     unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _com = Com;
+        let audio_processes = audio_session_processes()?;
         let mut session = 0;
         ProcessIdToSessionId(GetCurrentProcessId(), &mut session)?;
         let snapshot = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
@@ -80,7 +84,8 @@ pub fn sources() -> ResultType<Vec<String>> {
         let mut out = Vec::new();
         loop {
             let mut process_session = 0;
-            if ProcessIdToSessionId(entry.th32ProcessID, &mut process_session).is_ok()
+            if audio_processes.contains(&entry.th32ProcessID)
+                && ProcessIdToSessionId(entry.th32ProcessID, &mut process_session).is_ok()
                 && process_session == session
                 && entry.th32ProcessID != GetCurrentProcessId()
             {
@@ -119,6 +124,43 @@ pub fn sources() -> ResultType<Vec<String>> {
         out.sort_unstable();
         Ok(out)
     }
+}
+
+unsafe fn audio_session_processes() -> ResultType<HashSet<u32>> {
+    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    let devices = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+    let mut processes = HashSet::new();
+    for device_index in 0..devices.GetCount()? {
+        let result = (|| -> windows::core::Result<()> {
+            let device = devices.Item(device_index)?;
+            let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+            let sessions = manager.GetSessionEnumerator()?;
+            for session_index in 0..sessions.GetCount()? {
+                let result = (|| -> windows::core::Result<()> {
+                    let control = sessions.GetSession(session_index)?;
+                    // Keep paused apps selectable; expired sessions and system sounds are not apps.
+                    if control.GetState()? != AudioSessionStateExpired {
+                        let control: IAudioSessionControl2 = control.cast()?;
+                        let pid = control.GetProcessId()?;
+                        if pid != 0 {
+                            processes.insert(pid);
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    hbb_common::log::trace!(
+                        "Audio session disappeared while listing sources: {error}"
+                    );
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            hbb_common::log::trace!("Audio output unavailable while listing sources: {error}");
+        }
+    }
+    Ok(processes)
 }
 
 fn target(source: &str) -> ResultType<(u32, u64)> {
@@ -377,6 +419,30 @@ mod tests {
             .unwrap()
             .to_string()
             .contains("Selected application exited"));
+    }
+
+    #[test]
+    #[ignore = "Requires a Windows desktop audio engine"]
+    fn sources_exclude_processes_without_audio_sessions() {
+        use std::{os::windows::process::CommandExt, process::Command};
+        let mut silent = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ])
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap();
+        let pid = silent.id();
+        let listed = sources();
+        silent.kill().unwrap();
+        silent.wait().unwrap();
+        assert!(listed
+            .unwrap()
+            .iter()
+            .all(|source| target(source).unwrap().0 != pid));
     }
 
     // Requires a Windows desktop with a running audio engine; run explicitly on a real machine.

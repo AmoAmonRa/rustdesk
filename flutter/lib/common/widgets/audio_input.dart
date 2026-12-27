@@ -25,6 +25,13 @@ class AudioInput extends StatelessWidget {
     return '';
   }
 
+  static String deviceLabel(String device) {
+    final application = RegExp(r'^Application: (.+) \[(\d+):\d+\]$')
+        .firstMatch(device);
+    if (application == null) return device;
+    return '${application.group(1)} (${application.group(2)})';
+  }
+
   static Future<String> getAudioInput(bool isCm, bool isVoiceCall) {
     if (isVoiceCall) {
       return bind.getVoiceCallInputDevice(isCm: isCm);
@@ -62,6 +69,10 @@ class AudioInput extends StatelessWidget {
       devices.insert(0, translate(_kSystemSound));
     }
     String current = await getValue(isCm, isVoiceCall);
+    if (isWindows && !isVoiceCall && current.startsWith('Application: ') &&
+        !devices.contains(current)) {
+      devices.add(current);
+    }
     return {'devices': devices, 'current': current};
   }
 

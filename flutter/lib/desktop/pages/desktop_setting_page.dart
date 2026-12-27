@@ -819,7 +819,7 @@ class _GeneralState extends State<_General> {
     builder(devices, currentDevice, setDevice) {
       final child = ComboBox(
         keys: devices,
-        values: devices,
+        values: isWindows ? devices.map(AudioInput.deviceLabel).toList() : devices,
         initialKey: currentDevice,
         onChanged: (key) async {
           setDevice(key);

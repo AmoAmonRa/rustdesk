@@ -7,11 +7,22 @@ On the Windows computer whose desktop is being shared:
 3. Choose `Application: <name>.exe [<process ID>:<start time>]`.
 4. Connect normally, with audio permission enabled and sound enabled on the viewer.
 
+While connected, click **Shared audio** below **Permissions** in the Windows
+sharing window to select another app, System sound, or a microphone. The change
+applies immediately to all connected viewers without disconnecting the share.
+The menu refreshes its app list every time it opens. It is disabled during a
+voice call, which temporarily owns the audio input.
+
 The selected process and its child processes are captured. For a browser, choose
 the main browser process to include its audio subprocesses. This selects a process
 tree, so it does not isolate individual browser tabs or windows in that tree.
-The list includes processes in the desktop user's Windows session that RustDesk
-can query. Reopen Settings to refresh the list after starting an application.
+The list only includes processes with a Windows playback audio session, including
+paused sessions. Unrelated background processes and expired sessions are filtered
+out, and repeated sessions for the same process appear once. Apps playing on any
+active Windows output device are included. Start audio in the app if it is not
+listed, then reopen the Shared audio menu. The currently selected app remains
+visible even if its audio session ends. Labels show the app name and process ID;
+the saved process start time is hidden in the UI.
 
 Choose **System Sound** to return to sharing all system audio, or select a
 microphone to use the existing input-device capture path.
@@ -38,9 +49,10 @@ The capture uses Microsoft's
 
 The new Windows module was compiled separately against the project's locked
 `windows` 0.61.1 and `windows-core` 0.61.0 on
-Windows 11 build 26100. Three tests passed, including the explicitly run desktop
+Windows 11 build 26100. Four tests passed, including the explicitly run desktop
 smoke test: source parsing, rejection of a mismatched process start time, and
 receiving silent 48 kHz stereo frames from a silent process followed by shutdown.
+The fourth checks that a running process without an audio session is omitted.
 The test executable's imports were also checked to confirm that the newer
 `ActivateAudioInterfaceAsync` export is resolved dynamically.
 This is a module test, not an end-to-end RustDesk/Flutter build or an audible
@@ -74,7 +86,16 @@ Repeat with the installed Windows service and the portable client.
 - `src/platform/windows.rs`: exports the new Windows module.
 - `src/ui_interface.rs`: adds application sources to Windows' existing source list.
 - `flutter/lib/common/widgets/audio_input.dart`: filters those entries from the
-  Windows voice-call picker. Other platforms retain their existing lists.
+  Windows voice-call picker and formats application labels without start times.
+  The selected application stays visible if its audio session ends. Other
+  platforms retain their existing lists.
+- `flutter/lib/desktop/pages/desktop_setting_page.dart`: displays those compact
+  labels in Windows' existing settings dropdown.
+- `flutter/lib/desktop/pages/server_page.dart`: adds the Shared audio menu to
+  connected Windows desktop shares; the existing permission and remote-input
+  restrictions still apply. The new widget reloads sources on open and uses the
+  existing `audio-input` setter, whose IPC handler restarts capture in place.
+- `src/lang/*.rs`: adds only the three new menu labels, with empty translations.
 - `src/server/audio_service.rs`: this is the desktop client's outgoing capture
   service, not the separate RustDesk server project. A thin Windows-only branch
   selects process capture when configured and no voice call overrides the source.
