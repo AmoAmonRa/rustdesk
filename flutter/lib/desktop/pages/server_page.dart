@@ -377,7 +377,7 @@ Widget buildConnectionCard(Client client) {
             : _PrivilegeBoard(client: client),
         if (isWindows && client.authorized && !client.disconnected &&
             client.type_() == ClientType.remote)
-          SharedAudioMenu(enabled: !client.inVoiceCall),
+          SharedAudioMenu(enabled: !value.clients.any((c) => c.inVoiceCall)),
         Expanded(
           child: Align(
             alignment: Alignment.bottomCenter,
