@@ -39,7 +39,7 @@ void main() {
 
   testWidgets('shared audio switches sources and refreshes apps on reopening', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SharedAudioMenu())));
-    await tester.tap(find.byType(OutlinedButton));
+    await tester.tap(find.text('Shared audio'));
     await tester.pumpAndSettle();
     expect(find.text('All connected viewers'), findsOneWidget);
     expect(find.text('browser.exe (11)'), findsOneWidget);
@@ -48,7 +48,7 @@ void main() {
     expect(binding.current, game);
 
     binding.sources = [game, 'Application: new-app.exe [33:300]'];
-    await tester.tap(find.byType(OutlinedButton));
+    await tester.tap(find.text('Shared audio'));
     await tester.pumpAndSettle();
     expect(find.text('new-app.exe (33)'), findsOneWidget);
     expect(find.text('browser.exe (11)'), findsNothing);
@@ -60,7 +60,7 @@ void main() {
   testWidgets('shared audio is unavailable while a voice call owns the source', (tester) async {
     await tester.pumpWidget(const MaterialApp(
         home: Scaffold(body: SharedAudioMenu(enabled: false))));
-    await tester.tap(find.byType(OutlinedButton), warnIfMissed: false);
+    await tester.tap(find.text('Shared audio'), warnIfMissed: false);
     await tester.pumpAndSettle();
     expect(find.text('All connected viewers'), findsNothing);
     expect(binding.current, browser);
