@@ -16,7 +16,7 @@ env:
   VCPKG_BINARY_SOURCES: clear
   VERSION: 1.5.5
   UPLOAD_ARTIFACT: 'true'
-  RELEASE_TAG: v1.5.5-app-audio.2
+  RELEASE_TAG: v1.5.5-app-audio.3
 jobs:
   generate-bridge:
     uses: ./.github/workflows/bridge.yml
@@ -229,9 +229,9 @@ jobs:
           if (!(Test-Path -LiteralPath "./rustdesk/$required")) { throw "Missing runtime file: $required" }
         }
         New-Item -ItemType Directory -Force release | Out-Null
-        Copy-Item ./SignOutput/rustdesk-1.5.5-x86_64.exe ./release/rustdesk-1.5.5-app-audio.2-windows-x64.exe
+        Copy-Item ./SignOutput/rustdesk-1.5.5-x86_64.exe ./release/rustdesk-1.5.5-app-audio.3-windows-x64.exe
         Copy-Item ./docs/windows-application-audio.md ./rustdesk/APPLICATION-AUDIO.md
-        Compress-Archive -Path ./rustdesk/* -DestinationPath ./release/rustdesk-1.5.5-app-audio.2-windows-x64.zip
+        Compress-Archive -Path ./rustdesk/* -DestinationPath ./release/rustdesk-1.5.5-app-audio.3-windows-x64.zip
         Get-ChildItem ./release -File | ForEach-Object {
           if ($_.Length -eq 0) { throw "Empty release asset: $($_.Name)" }
           "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"

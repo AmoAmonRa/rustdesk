@@ -816,7 +816,8 @@ class _GeneralState extends State<_General> {
       return const Offstage();
     }
 
-    builder(devices, currentDevice, setDevice) {
+    builder(List<String> devices, String currentDevice,
+        AudioINputSetDevice setDevice) {
       final child = ComboBox(
         keys: devices,
         values: isWindows ? devices.map(AudioInput.deviceLabel).toList() : devices,
